@@ -58,6 +58,8 @@ Example config for clients that support stdio MCP servers:
 }
 ```
 
+The same example is available at `examples/mcp-config.json`.
+
 After installing the package, you can use the console command instead:
 
 ```json

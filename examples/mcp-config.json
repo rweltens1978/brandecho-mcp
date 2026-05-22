@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "brandecho": {
+      "command": "python3",
+      "args": ["-m", "brandecho_mcp"],
+      "env": {
+        "PYTHONPATH": "/absolute/path/to/brandecho-mcp/src"
+      }
+    }
+  }
+}
+
