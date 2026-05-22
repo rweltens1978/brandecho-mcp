@@ -4,12 +4,12 @@ Check how visible your brand is in AI answers, directly from Claude, Cursor, Cod
 
 BrandEcho MCP helps founders, marketers, SEO/GEO specialists, Shopify builders, SaaS teams, and agencies run a useful one-time snapshot of AI brand visibility. It checks whether your brand has clear recommendation signals, how competitors may be winning, whether your site exposes `llms.txt`, and which citation/content gaps to fix.
 
-The server is intentionally lightweight: it uses public page metadata, `llms.txt` checks, deterministic prompt templates, and structured recommendations. It does not require a BrandEcho account or API key.
+The server is intentionally lightweight: it asks the BrandEcho Shopify app for public page metadata and `llms.txt` checks, then adds deterministic prompt templates and structured recommendations. A BrandEcho API key is optional unless the app endpoint you use requires one.
 
 ## What It Does
 
 - Generates AI-style buying, comparison, and recommendation prompts for your category.
-- Checks public homepage and `llms.txt` signals.
+- Checks public homepage and `llms.txt` signals through the BrandEcho Shopify app.
 - Estimates competitor visibility contexts.
 - Finds common AI visibility gaps: listicles, comparisons, reviews, community mentions, and entity data.
 - Creates a sample BrandEcho tracking report with the next five actions.
@@ -40,6 +40,13 @@ For local development without installing the package, set `PYTHONPATH`:
 PYTHONPATH=src python3 -m brandecho_mcp
 ```
 
+By default, the MCP server reads website data from `https://brandecho.app/api/mcp/snapshot`. To point it at a local or private BrandEcho app deployment, set:
+
+```bash
+export BRANDECHO_APP_URL="http://127.0.0.1:3000"
+export BRANDECHO_MCP_API_KEY="optional-shared-key"
+```
+
 ## MCP Client Config
 
 Example config for clients that support stdio MCP servers:
@@ -51,7 +58,8 @@ Example config for clients that support stdio MCP servers:
       "command": "python3",
       "args": ["-m", "brandecho_mcp"],
       "env": {
-        "PYTHONPATH": "/absolute/path/to/brandecho-mcp/src"
+        "PYTHONPATH": "/absolute/path/to/brandecho-mcp/src",
+        "BRANDECHO_APP_URL": "https://brandecho.app"
       }
     }
   }
@@ -139,7 +147,7 @@ BrandEcho:
 
 ## Privacy
 
-The MCP server only uses the inputs you provide and public web fetches against the supplied domain. It does not collect credentials, store results, or send data to BrandEcho. Future hosted/API modes should be opt-in and documented separately.
+The MCP server only sends the domain you provide to the configured BrandEcho Shopify app endpoint. Website fetching happens inside the BrandEcho app, and the MCP server does not store results. If your app endpoint is protected, set `BRANDECHO_MCP_API_KEY` in both the app and the MCP environment.
 
 ## Development
 

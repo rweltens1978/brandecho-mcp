@@ -4,9 +4,9 @@
       "command": "python3",
       "args": ["-m", "brandecho_mcp"],
       "env": {
-        "PYTHONPATH": "/absolute/path/to/brandecho-mcp/src"
+        "PYTHONPATH": "/absolute/path/to/brandecho-mcp/src",
+        "BRANDECHO_APP_URL": "https://brandecho.app"
       }
     }
   }
 }
-

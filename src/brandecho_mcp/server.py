@@ -8,45 +8,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from html.parser import HTMLParser
 from typing import Any
 
 PROTOCOL_VERSION = "2025-11-25"
 USER_AGENT = "BrandEcho-MCP/0.1 (+https://github.com/rweltens1978/brandecho-mcp)"
 DEFAULT_TIMEOUT_SECONDS = 6.0
 BRANDECHO_URL = "https://brandecho.app"
-
-
-class MetadataParser(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__()
-        self.title_parts: list[str] = []
-        self.in_title = False
-        self.description = ""
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        attr_map = {key.lower(): value or "" for key, value in attrs}
-        if tag.lower() == "title":
-            self.in_title = True
-            return
-        if tag.lower() != "meta":
-            return
-        name = attr_map.get("name", "").lower()
-        prop = attr_map.get("property", "").lower()
-        if name == "description" or prop == "og:description":
-            self.description = attr_map.get("content", "").strip()
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag.lower() == "title":
-            self.in_title = False
-
-    def handle_data(self, data: str) -> None:
-        if self.in_title:
-            self.title_parts.append(data.strip())
-
-    @property
-    def title(self) -> str:
-        return " ".join(part for part in self.title_parts if part).strip()
+BRANDECHO_APP_URL = os.environ.get("BRANDECHO_APP_URL", BRANDECHO_URL).rstrip("/")
+BRANDECHO_APP_SNAPSHOT_PATH = "/api/mcp/snapshot"
 
 
 @dataclass(frozen=True)
@@ -148,9 +117,10 @@ def check_brand_visibility(args: dict[str, Any]) -> dict[str, Any]:
     market = text_arg(args, "market") or text_arg(args, "country") or "your market"
     competitors = list_arg(args, "competitors")
 
-    home = fetch_domain(domain)
-    metadata = parse_metadata(home.text) if home.ok else {"title": "", "description": ""}
-    llms = fetch_llms_txt(domain)
+    snapshot = fetch_app_snapshot(domain)
+    home = snapshot_fetch_result(snapshot, "homepage")
+    llms = snapshot_fetch_result(snapshot, "llmsTxt")
+    metadata = snapshot_metadata(snapshot)
     homepage_text = " ".join([metadata["title"], metadata["description"], home.text[:15000]]).lower()
     brand_mentions = count_phrase(homepage_text, brand)
     category_mentions = count_phrase(homepage_text, category)
@@ -179,6 +149,10 @@ def check_brand_visibility(args: dict[str, Any]) -> dict[str, Any]:
         "top_contexts_where_brand_should_appear": contexts,
         "recommended_next_actions": recommended_actions(brand, domain, category, market, competitors, llms.ok),
         "evidence": {
+            "data_source": snapshot.get("source", "brandecho-shopify-app"),
+            "app_endpoint": app_snapshot_url(),
+            "fetched_at": snapshot.get("fetchedAt"),
+            "normalized_domain": snapshot.get("normalizedDomain"),
             "homepage_fetch_status": fetch_status(home),
             "llms_txt_status": fetch_status(llms),
             "homepage_title": metadata["title"],
@@ -241,7 +215,8 @@ def compare_competitors(args: dict[str, Any]) -> dict[str, Any]:
 
 def audit_llms_txt(args: dict[str, Any]) -> dict[str, Any]:
     domain = required_text(args, "domain")
-    result = fetch_llms_txt(domain)
+    snapshot = fetch_app_snapshot(domain)
+    result = snapshot_fetch_result(snapshot, "llmsTxt")
     sections = detect_llms_sections(result.text)
     missing = [section for section in EXPECTED_LLMS_SECTIONS if section not in sections]
 
@@ -252,6 +227,10 @@ def audit_llms_txt(args: dict[str, Any]) -> dict[str, Any]:
         "suggested_llms_txt_outline": suggested_llms_outline(domain),
         "confidence_notes": confidence_notes(result),
         "evidence": {
+            "data_source": snapshot.get("source", "brandecho-shopify-app"),
+            "app_endpoint": app_snapshot_url(),
+            "fetched_at": snapshot.get("fetchedAt"),
+            "normalized_domain": snapshot.get("normalizedDomain"),
             "checked_url": result.url,
             "status_code": result.status,
             "detected_sections": sorted(sections),
@@ -266,7 +245,8 @@ def find_ai_visibility_gaps(args: dict[str, Any]) -> dict[str, Any]:
     category = required_text(args, "category")
     market = text_arg(args, "market") or text_arg(args, "country") or "your market"
     competitors = list_arg(args, "competitors")
-    llms = fetch_llms_txt(domain)
+    snapshot = fetch_app_snapshot(domain)
+    llms = snapshot_fetch_result(snapshot, "llmsTxt")
 
     return {
         "missing_best_of_pages": [
@@ -290,8 +270,15 @@ def find_ai_visibility_gaps(args: dict[str, Any]) -> dict[str, Any]:
         "recommended_outreach_or_content_actions": recommended_actions(brand, domain, category, market, competitors, llms.ok),
         "confidence_notes": [
             "This is a heuristic gap scan from the MCP server, not a full multi-model BrandEcho tracking run.",
+            f"Website data was fetched by the BrandEcho Shopify app endpoint: {app_snapshot_url()}.",
             "Use BrandEcho for weekly prompt checks, competitor history, alerts, and shareable reports.",
         ],
+        "evidence": {
+            "data_source": snapshot.get("source", "brandecho-shopify-app"),
+            "fetched_at": snapshot.get("fetchedAt"),
+            "normalized_domain": snapshot.get("normalizedDomain"),
+            "llms_txt_status": fetch_status(llms),
+        },
     }
 
 
@@ -379,37 +366,85 @@ def normalize_domain(domain: str) -> str:
     return urllib.parse.urlunparse(("https", hostname, "", "", "", ""))
 
 
-def fetch_domain(domain: str) -> FetchResult:
-    return fetch_url(normalize_domain(domain))
+def app_snapshot_url() -> str:
+    return f"{BRANDECHO_APP_URL}{BRANDECHO_APP_SNAPSHOT_PATH}"
 
 
-def fetch_llms_txt(domain: str) -> FetchResult:
-    base = normalize_domain(domain)
-    return fetch_url(f"{base}/llms.txt")
-
-
-def fetch_url(url: str) -> FetchResult:
+def fetch_app_snapshot(domain: str) -> dict[str, Any]:
+    payload = json.dumps({"domain": domain}).encode("utf-8")
     timeout = float(os.environ.get("BRANDECHO_MCP_TIMEOUT", DEFAULT_TIMEOUT_SECONDS))
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html,text/plain,*/*"})
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    api_key = os.environ.get("BRANDECHO_MCP_API_KEY")
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    request = urllib.request.Request(app_snapshot_url(), data=payload, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read(250_000)
+            raw = response.read(1_000_000)
             charset = response.headers.get_content_charset() or "utf-8"
-            return FetchResult(url=url, ok=200 <= response.status < 300, status=response.status, text=raw.decode(charset, "replace"))
+            decoded = raw.decode(charset, "replace")
+            parsed = json.loads(decoded)
+            if not isinstance(parsed, dict):
+                raise ValueError("BrandEcho app snapshot response must be a JSON object.")
+            return parsed
     except urllib.error.HTTPError as exc:
         body = exc.read(20_000).decode("utf-8", "replace")
-        return FetchResult(url=url, ok=False, status=exc.code, text=body, error=str(exc))
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        return FetchResult(url=url, ok=False, status=None, text="", error=str(exc))
+        return failed_app_snapshot(domain, exc.code, f"{exc}: {body}")
+    except (json.JSONDecodeError, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        return failed_app_snapshot(domain, None, str(exc))
 
 
-def parse_metadata(html: str) -> dict[str, str]:
-    parser = MetadataParser()
-    try:
-        parser.feed(html)
-    except Exception:
-        pass
-    return {"title": collapse_space(parser.title), "description": collapse_space(parser.description)}
+def failed_app_snapshot(domain: str, status: int | None, error: str) -> dict[str, Any]:
+    normalized = normalize_domain(domain)
+    return {
+        "source": "brandecho-shopify-app",
+        "domain": domain,
+        "normalizedDomain": normalized.removeprefix("https://"),
+        "homepage": {
+            "url": normalized,
+            "ok": False,
+            "status": status,
+            "text": "",
+            "error": f"BrandEcho app snapshot unavailable: {error}",
+        },
+        "llmsTxt": {
+            "url": f"{normalized}/llms.txt",
+            "ok": False,
+            "status": status,
+            "text": "",
+            "error": f"BrandEcho app snapshot unavailable: {error}",
+        },
+        "metadata": {"title": "", "description": ""},
+        "fetchedAt": None,
+    }
+
+
+def snapshot_fetch_result(snapshot: dict[str, Any], key: str) -> FetchResult:
+    value = snapshot.get(key)
+    if not isinstance(value, dict):
+        return FetchResult(url="", ok=False, status=None, text="", error=f"Missing {key} in BrandEcho app snapshot.")
+    return FetchResult(
+        url=str(value.get("url") or ""),
+        ok=bool(value.get("ok")),
+        status=value.get("status") if isinstance(value.get("status"), int) else None,
+        text=str(value.get("text") or ""),
+        error=str(value.get("error")) if value.get("error") else None,
+    )
+
+
+def snapshot_metadata(snapshot: dict[str, Any]) -> dict[str, str]:
+    value = snapshot.get("metadata")
+    if not isinstance(value, dict):
+        return {"title": "", "description": ""}
+    return {
+        "title": collapse_space(str(value.get("title") or "")),
+        "description": collapse_space(str(value.get("description") or "")),
+    }
 
 
 def detect_llms_sections(text: str) -> set[str]:

@@ -2,23 +2,32 @@ import json
 import unittest
 from unittest.mock import patch
 
-from brandecho_mcp.server import FetchResult, TOOLS, call_tool, handle_message
+from brandecho_mcp.server import TOOLS, call_tool, handle_message
 
 
-def fake_fetch(url: str) -> FetchResult:
-    if url.endswith("/llms.txt"):
-        return FetchResult(
-            url=url,
-            ok=True,
-            status=200,
-            text="# BrandEcho\n## Summary\n## Products\n## Pricing\n## FAQ\n## Contact\nCanonical URL: https://brandecho.app",
-        )
-    return FetchResult(
-        url=url,
-        ok=True,
-        status=200,
-        text="<title>BrandEcho AI visibility tracking</title><meta name='description' content='BrandEcho tracks AI visibility for Shopify brands and competitors.'>",
-    )
+def fake_snapshot(domain: str):
+    return {
+        "source": "brandecho-shopify-app",
+        "domain": domain,
+        "normalizedDomain": "brandecho.app",
+        "homepage": {
+            "url": "https://brandecho.app",
+            "ok": True,
+            "status": 200,
+            "text": "<title>BrandEcho AI visibility tracking</title>",
+        },
+        "llmsTxt": {
+            "url": "https://brandecho.app/llms.txt",
+            "ok": True,
+            "status": 200,
+            "text": "# BrandEcho\n## Summary\n## Products\n## Pricing\n## FAQ\n## Contact\nCanonical URL: https://brandecho.app",
+        },
+        "metadata": {
+            "title": "BrandEcho AI visibility tracking",
+            "description": "BrandEcho tracks AI visibility for Shopify brands and competitors.",
+        },
+        "fetchedAt": "2026-05-22T00:00:00Z",
+    }
 
 
 class ToolTests(unittest.TestCase):
@@ -35,7 +44,7 @@ class ToolTests(unittest.TestCase):
             ],
         )
 
-    @patch("brandecho_mcp.server.fetch_url", side_effect=fake_fetch)
+    @patch("brandecho_mcp.server.fetch_app_snapshot", side_effect=fake_snapshot)
     def test_check_brand_visibility_shape(self, _fetch):
         result = call_tool(
             "check_brand_visibility",
@@ -51,6 +60,7 @@ class ToolTests(unittest.TestCase):
         self.assertIn("sample_prompts", result)
         self.assertIn("appeared_in_answers", result)
         self.assertIn("recommended_next_actions", result)
+        self.assertEqual(result["evidence"]["data_source"], "brandecho-shopify-app")
         self.assertGreaterEqual(result["visibility_score"], 0)
         self.assertLessEqual(result["visibility_score"], 100)
 
@@ -68,14 +78,15 @@ class ToolTests(unittest.TestCase):
         self.assertIn("where_competitors_win", result)
         self.assertIn("suggested_content_or_citation_targets", result)
 
-    @patch("brandecho_mcp.server.fetch_url", side_effect=fake_fetch)
+    @patch("brandecho_mcp.server.fetch_app_snapshot", side_effect=fake_snapshot)
     def test_audit_llms_txt_shape(self, _fetch):
         result = call_tool("audit_llms_txt", {"domain": "brandecho.app"})
         self.assertTrue(result["llms_txt_found"])
         self.assertIn("suggested_llms_txt_outline", result)
         self.assertIn("confidence_notes", result)
+        self.assertEqual(result["evidence"]["data_source"], "brandecho-shopify-app")
 
-    @patch("brandecho_mcp.server.fetch_url", side_effect=fake_fetch)
+    @patch("brandecho_mcp.server.fetch_app_snapshot", side_effect=fake_snapshot)
     def test_find_ai_visibility_gaps_shape(self, _fetch):
         result = call_tool(
             "find_ai_visibility_gaps",
@@ -89,8 +100,9 @@ class ToolTests(unittest.TestCase):
         self.assertIn("missing_best_of_pages", result)
         self.assertIn("sources_that_mention_competitors_but_not_brand", result)
         self.assertIn("recommended_outreach_or_content_actions", result)
+        self.assertEqual(result["evidence"]["data_source"], "brandecho-shopify-app")
 
-    @patch("brandecho_mcp.server.fetch_url", side_effect=fake_fetch)
+    @patch("brandecho_mcp.server.fetch_app_snapshot", side_effect=fake_snapshot)
     def test_create_tracking_report_shape(self, _fetch):
         result = call_tool(
             "create_tracking_report",
@@ -108,7 +120,7 @@ class ToolTests(unittest.TestCase):
         self.assertLessEqual(len(result["top_5_actions"]), 5)
 
     def test_json_rpc_tools_call_returns_mcp_content(self):
-        with patch("brandecho_mcp.server.fetch_url", side_effect=fake_fetch):
+        with patch("brandecho_mcp.server.fetch_app_snapshot", side_effect=fake_snapshot):
             response = handle_message(
                 {
                     "jsonrpc": "2.0",
@@ -126,4 +138,3 @@ class ToolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
